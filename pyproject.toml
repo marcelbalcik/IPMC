@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ipmc"
+version = "0.1.0"
+description = "Spatially-resolved kinetic Monte Carlo for interfacial polymerization (e.g. MPD-TMC polyamide membranes)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "GPL-3.0-or-later" }
+authors = [{ name = "IPMC contributors" }]
+keywords = [
+    "kinetic-monte-carlo",
+    "interfacial-polymerization",
+    "polyamide",
+    "membrane",
+    "polymerization",
+    "reaction-diffusion",
+]
+dependencies = [
+    "numpy>=1.23",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+viz = ["matplotlib>=3.6"]
+dev = ["pytest>=7.0", "matplotlib>=3.6"]
+
+[project.scripts]
+ipmc = "ipmc.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["ipmc*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

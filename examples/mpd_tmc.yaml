@@ -1,0 +1,40 @@
+# Example IPMC configuration: MPD-TMC interfacial polymerization.
+#
+# Aqueous phase (layers 0..3) is loaded with the diamine MPD; the organic phase
+# (layers 4..33) is loaded with the triacyl chloride TMC. MPD partitions across
+# the interface and reacts, building a self-limiting crosslinked polyamide film.
+# These are the library defaults; edit freely. Run with:
+#
+#   ipmc run examples/mpd_tmc.yaml -o runs/mpd_tmc --plot --progress
+
+geometry:
+  n_layers: 34
+  n_aqueous_layers: 4
+  layer_thickness_nm: 2.0
+  area_nm2: 450.0
+
+chemistry:
+  k_amidation: 4000.0          # L mol^-1 s^-1 (per reactive-group pair)
+  k_hydrolysis: 0.5            # s^-1 (modulated by local water fraction)
+  amine_substitution_factors: [1.0, 0.7]        # MPD: reactivity of 1st, 2nd amine
+  acyl_substitution_factors: [1.0, 0.5, 0.2]    # TMC: 1st, 2nd, 3rd acyl group
+  hydrolysis_substitution_factors: [1.0, 0.5, 0.2]
+
+transport:
+  d_mpd_nm2_s: 140.0           # effective amine diffusivity (see docs/theory.md)
+  d_tmc_nm2_s: 15.0
+  partition_mpd: 0.6           # organic/aqueous partition coefficient of MPD
+  film_resistance_beta: 0.5    # self-limiting strength (diffusion throttle)
+  water_fraction_organic: 0.05 # residual water for organic-side hydrolysis
+  mobile_cluster_max: 1
+
+initial:
+  c_mpd_aqueous_M: 1.0
+  c_tmc_organic_M: 0.4
+
+run:
+  t_end_s: 16.0
+  max_events: 4000000
+  seed: 0
+  n_record: 60
+  log_time: true
