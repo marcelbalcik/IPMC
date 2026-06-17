@@ -1,17 +1,18 @@
-"""Configuration objects for an IPMC simulation.
+"""Configuration for an IPMC simulation.
 
-All physical parameters live here as plain dataclasses with sensible MPD-TMC
-defaults, so a simulation can be constructed with ``Config()`` and run out of
-the box, or loaded/overridden from a YAML file.
+The chemistry lives in a :class:`~ipmc.scheme.ReactionScheme` -- a declarative
+list of reactions, each with its own explicit rate coefficient, in the spirit of
+mcPolymer's reaction-template model files. Geometry, initial loading and run
+control are plain dataclasses with MPD-TMC defaults.
 
 Units convention
 ----------------
-* length      : nanometre (nm)
-* time        : second (s)
-* concentration: molar (mol/L)
-* amidation rate constant k_amidation : L mol^-1 s^-1 (per reactive-group pair)
-* hydrolysis rate constant k_hydrolysis: s^-1 (pseudo-first-order; water in excess)
-* diffusivity : nm^2 s^-1
+* length        : nanometre (nm)
+* time          : second (s)
+* concentration : molar (mol/L)
+* amidation k   : L mol^-1 s^-1 (per reactive-group pair)
+* hydrolysis k  : s^-1 (pseudo-first-order; water in excess)
+* diffusivity D : nm^2 s^-1
 """
 
 from __future__ import annotations
@@ -20,6 +21,14 @@ from dataclasses import dataclass, field, asdict
 from typing import Any
 
 import yaml
+
+from .scheme import (
+    Amidation,
+    Hop,
+    Hydrolysis,
+    RateCoefficient,
+    ReactionScheme,
+)
 
 
 @dataclass
@@ -43,54 +52,6 @@ class GeometryConfig:
 
 
 @dataclass
-class ChemistryConfig:
-    """Reaction kinetics.
-
-    ``acyl_substitution_factors[s]`` multiplies the reactivity of a remaining
-    acyl group on a TMC that already has ``s`` reacted groups (negative
-    substitution effect: reactivity drops as the monomer is consumed).
-    ``amine_substitution_factors[s]`` does the same for an MPD with ``s``
-    reacted amines. ``hydrolysis_substitution_factors`` is the analogue for the
-    hydrolysis side reaction.
-    """
-
-    k_amidation: float = 4000.0  # L mol^-1 s^-1
-    k_hydrolysis: float = 0.5  # s^-1 (modulated by local water fraction)
-    amine_substitution_factors: list[float] = field(default_factory=lambda: [1.0, 0.7])
-    acyl_substitution_factors: list[float] = field(default_factory=lambda: [1.0, 0.5, 0.2])
-    hydrolysis_substitution_factors: list[float] = field(
-        default_factory=lambda: [1.0, 0.5, 0.2]
-    )
-
-
-@dataclass
-class TransportConfig:
-    """Diffusion and partitioning.
-
-    ``partition_mpd`` is the organic/aqueous partition coefficient of the amine
-    monomer: it scales the hop rate for crossing from the aqueous into the
-    organic phase. ``film_resistance_beta`` controls how strongly a densifying
-    (bonded) layer throttles diffusion into it -- the mechanism behind
-    self-limiting film growth. ``water_fraction_organic`` sets the residual
-    water available for hydrolysis on the organic side.
-
-    Note: realistic monomer diffusivities (~1e9 nm^2/s) make pure SSA
-    diffusion-dominated and intractable; the defaults use reduced *effective*
-    diffusivities that keep the reaction/diffusion (Damkohler) balance in a
-    tractable, illustrative regime. See docs/theory.md.
-    """
-
-    d_mpd_nm2_s: float = 140.0
-    d_tmc_nm2_s: float = 15.0
-    partition_mpd: float = 0.6
-    film_resistance_beta: float = 0.5
-    water_fraction_organic: float = 0.05
-    # Only monomers in clusters at or below this size diffuse; larger
-    # (networked) species are treated as immobile.
-    mobile_cluster_max: int = 1
-
-
-@dataclass
 class InitialConfig:
     """Initial monomer loading (converted to integer counts per layer)."""
 
@@ -107,13 +68,45 @@ class RunConfig:
     log_time: bool = True  # space recording samples logarithmically in time
 
 
+def default_scheme() -> ReactionScheme:
+    """The default MPD-TMC scheme with explicit per-state rate coefficients.
+
+    Amidation uses unequal reactivity k1 > k2 > k3 as successive acyl groups on a
+    TMC react; hydrolysis follows the same ordering. Diffusion hops carry the
+    monomer diffusivities, with MPD partitioning across the interface and TMC
+    confined to the organic phase. Self-limiting growth comes from the
+    free-volume crowding term on the hops.
+    """
+    return ReactionScheme(
+        temperature_K=298.15,
+        amidation=[
+            Amidation(acyl_state=0, k=RateCoefficient(value=4000.0)),
+            Amidation(acyl_state=1, k=RateCoefficient(value=2000.0)),
+            Amidation(acyl_state=2, k=RateCoefficient(value=800.0)),
+        ],
+        hydrolysis=[
+            Hydrolysis(acyl_state=0, k=RateCoefficient(value=0.5)),
+            Hydrolysis(acyl_state=1, k=RateCoefficient(value=0.25)),
+            Hydrolysis(acyl_state=2, k=RateCoefficient(value=0.1)),
+        ],
+        hops=[
+            Hop(species="MPD", k=RateCoefficient(value=140.0),
+                partition=0.6, crowding="exp", crowding_beta=0.5),
+            Hop(species="TMC", k=RateCoefficient(value=15.0),
+                partition=0.0, crowding="exp", crowding_beta=0.5),
+        ],
+    )
+
+
 @dataclass
 class Config:
     geometry: GeometryConfig = field(default_factory=GeometryConfig)
-    chemistry: ChemistryConfig = field(default_factory=ChemistryConfig)
-    transport: TransportConfig = field(default_factory=TransportConfig)
+    scheme: ReactionScheme = field(default_factory=default_scheme)
     initial: InitialConfig = field(default_factory=InitialConfig)
     run: RunConfig = field(default_factory=RunConfig)
+    # environment knobs that are not reactions themselves
+    water_fraction_organic: float = 0.05  # residual water for organic hydrolysis
+    mobile_cluster_max: int = 1  # only clusters this size or smaller diffuse
 
     # ------------------------------------------------------------------ #
     def to_dict(self) -> dict[str, Any]:
@@ -125,12 +118,15 @@ class Config:
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "Config":
+        scheme_d = d.get("scheme")
+        scheme = ReactionScheme.from_dict(scheme_d) if scheme_d else default_scheme()
         return cls(
             geometry=GeometryConfig(**d.get("geometry", {})),
-            chemistry=ChemistryConfig(**d.get("chemistry", {})),
-            transport=TransportConfig(**d.get("transport", {})),
+            scheme=scheme,
             initial=InitialConfig(**d.get("initial", {})),
             run=RunConfig(**d.get("run", {})),
+            water_fraction_organic=float(d.get("water_fraction_organic", 0.05)),
+            mobile_cluster_max=int(d.get("mobile_cluster_max", 1)),
         )
 
     @classmethod
@@ -147,9 +143,4 @@ class Config:
             )
         if g.layer_thickness_nm <= 0 or g.area_nm2 <= 0:
             raise ValueError("layer geometry must be positive")
-        if len(self.chemistry.acyl_substitution_factors) != 3:
-            raise ValueError("acyl_substitution_factors must have length 3 (TMC)")
-        if len(self.chemistry.amine_substitution_factors) != 2:
-            raise ValueError("amine_substitution_factors must have length 2 (MPD)")
-        if len(self.chemistry.hydrolysis_substitution_factors) != 3:
-            raise ValueError("hydrolysis_substitution_factors must have length 3")
+        self.scheme.validate()

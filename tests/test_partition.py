@@ -8,9 +8,8 @@ organic occupancy of N * K / (1 + K).
 
 import numpy as np
 
-from ipmc.config import (
-    Config, GeometryConfig, ChemistryConfig, TransportConfig, InitialConfig, RunConfig,
-)
+from ipmc.config import Config, GeometryConfig, InitialConfig, RunConfig
+from ipmc.scheme import Amidation, Hop, Hydrolysis, RateCoefficient, ReactionScheme
 from ipmc.engine import Simulation
 from ipmc.species import MPD
 
@@ -18,10 +17,17 @@ from ipmc.species import MPD
 def _partition_sim(K, seed):
     geom = GeometryConfig(n_layers=2, n_aqueous_layers=1,
                           layer_thickness_nm=2.0, area_nm2=1000.0)
-    chem = ChemistryConfig(k_amidation=0.0, k_hydrolysis=0.0)
-    trans = TransportConfig(d_mpd_nm2_s=400.0, d_tmc_nm2_s=0.0, partition_mpd=K)
+    # no reaction; pure diffusion of MPD with crowding disabled so the
+    # equilibrium is set purely by the partition coefficient.
+    scheme = ReactionScheme(
+        amidation=[Amidation(acyl_state=s, k=RateCoefficient(value=0.0)) for s in (0, 1, 2)],
+        hydrolysis=[Hydrolysis(acyl_state=s, k=RateCoefficient(value=0.0)) for s in (0, 1, 2)],
+        hops=[Hop(species="MPD", k=RateCoefficient(value=400.0),
+                  partition=K, crowding="none"),
+              Hop(species="TMC", k=RateCoefficient(value=0.0), partition=0.0)],
+    )
     run = RunConfig(t_end_s=1e9, max_events=1, seed=seed, n_record=2)
-    cfg = Config(geometry=geom, chemistry=chem, transport=trans,
+    cfg = Config(geometry=geom, scheme=scheme,
                  initial=InitialConfig(c_mpd_aqueous_M=0.5, c_tmc_organic_M=0.0),
                  run=run)
     return Simulation(cfg)

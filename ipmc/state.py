@@ -1,38 +1,33 @@
 """The mutable simulation state and the elementary kMC events that act on it.
 
+State owns *populations and topology*; the engine owns *kinetics* (rate
+coefficients and propensities). The split keeps the chemistry fully
+data-driven: this module never hard-codes a rate.
+
 Representation
 --------------
 Every monomer is an explicit agent with an id ``0..N-1`` and per-monomer arrays:
 
 * ``mtype``     : MPD (0) or TMC (1)
-* ``layer``     : which layer the monomer currently occupies
+* ``layer``     : which layer (control volume) the monomer occupies
 * ``n_reacted`` : number of reacted groups (substitution class). For MPD this is
                   amides only; for TMC it is amides + hydrolyses.
 * ``n_hyd``     : number of hydrolysed acyl groups (TMC only)
-* ``bonded``    : whether the monomer has at least one amide bond (i.e. is part
-                  of a multi-monomer molecule)
+* ``bonded``    : whether the monomer has at least one amide bond
 
 Connectivity is tracked in a union-find structure (each amide bond unions two
 monomers), giving cluster sizes for the molecular-weight distribution.
 
-Per-layer occupancy is tracked with ``IndexedSet`` populations so propensities
-are O(1) to evaluate and reactants are O(1) to sample:
+Per-layer occupancy uses ``IndexedSet`` populations so the engine can read free
+group counts in O(1) and sample a specific reactant in O(1):
 
 * ``mpd_by_class[L][s]`` : MPD ids in layer L with s reacted amines (s in 0,1).
                            Class 0 == the mobile (unbonded) MPD population.
 * ``tmc_by_class[L][s]`` : TMC ids in layer L with s reacted groups (s in 0,1,2).
-* ``mobile_tmc[L]``      : unbonded TMC ids in layer L (may span hydrolysis
-                           classes, since hydrolysis advances the class without
-                           bonding).
-
-The reactivity-weighted free-group counts (``amine_eff`` / ``acyl_eff``) factor
-the substitution effects into a single per-layer scalar, so the amidation
-propensity is just ``c_amidation * amine_eff(L) * acyl_eff(L)``.
+* ``mobile_tmc[L]``      : unbonded TMC ids in layer L.
 """
 
 from __future__ import annotations
-
-import math
 
 import numpy as np
 
@@ -46,21 +41,6 @@ from .species import (
     MOLECULES_PER_NM3_PER_MOLAR,
 )
 from .unionfind import DisjointSet
-
-
-def weighted_choice(weights: list[float], rng) -> int:
-    """Return an index in ``range(len(weights))`` with probability proportional
-    to the (non-negative) weights. ``sum(weights)`` is assumed > 0."""
-    total = 0.0
-    for w in weights:
-        total += w
-    r = rng.random() * total
-    c = 0.0
-    for i, w in enumerate(weights):
-        c += w
-        if r < c:
-            return i
-    return len(weights) - 1
 
 
 class SystemState:
@@ -113,49 +93,28 @@ class SystemState:
                 self.tmc_by_class[L][0].add(i)
                 self.mobile_tmc[L].add(i)
 
-        # bonded-monomer count per layer drives the diffusion throttle (phi).
+        # bonded-monomer count per layer drives the crowding term (free volume).
         self.bonded_count = np.zeros(self.n_layers, dtype=np.int64)
         counts = np.bincount(self.layer, minlength=self.n_layers)
         self.phi_ref = float(max(1, counts.max()))
-
-        # --- substitution-factor lookups --------------------------------- #
-        c = config.chemistry
-        self.fa = list(c.amine_substitution_factors)  # length 2
-        self.fc = list(c.acyl_substitution_factors)  # length 3
-        self.fch = list(c.hydrolysis_substitution_factors)  # length 3
 
         # --- global reaction counters ------------------------------------ #
         self.n_amide = 0
         self.n_hydrolyzed = 0
 
     # ====================================================================== #
-    # Reactivity-weighted free-group accessors (per layer)
+    # Free reactive-group counts per layer (the engine multiplies these by the
+    # scheme's rate coefficients to form propensities).
     # ====================================================================== #
-    def amine_eff(self, L: int) -> float:
+    def amine_groups(self, L: int) -> tuple[int, int]:
+        """Free amine groups in layer L by MPD substitution class (sa = 0, 1)."""
         m = self.mpd_by_class[L]
-        # MPD in class s has (F_AMINE - s) free amines, each weighted by fa[s].
-        return self.fa[0] * 2.0 * len(m[0]) + self.fa[1] * 1.0 * len(m[1])
+        return (2 * len(m[0]), 1 * len(m[1]))
 
-    def acyl_eff(self, L: int) -> float:
+    def acyl_groups(self, L: int) -> tuple[int, int, int]:
+        """Free acyl groups in layer L by TMC substitution class (sc = 0, 1, 2)."""
         t = self.tmc_by_class[L]
-        return (
-            self.fc[0] * 3.0 * len(t[0])
-            + self.fc[1] * 2.0 * len(t[1])
-            + self.fc[2] * 1.0 * len(t[2])
-        )
-
-    def acyl_eff_hyd(self, L: int) -> float:
-        t = self.tmc_by_class[L]
-        return (
-            self.fch[0] * 3.0 * len(t[0])
-            + self.fch[1] * 2.0 * len(t[1])
-            + self.fch[2] * 1.0 * len(t[2])
-        )
-
-    def throttle(self, L: int) -> float:
-        """Diffusive transmissibility into layer L (1 -> open, ->0 dense film)."""
-        return math.exp(-self.config.transport.film_resistance_beta
-                        * self.bonded_count[L] / self.phi_ref)
+        return (3 * len(t[0]), 2 * len(t[1]), 1 * len(t[2]))
 
     def n_mobile_mpd(self, L: int) -> int:
         return len(self.mpd_by_class[L][0])
@@ -164,24 +123,14 @@ class SystemState:
         return len(self.mobile_tmc[L])
 
     # ====================================================================== #
-    # Elementary events. Each returns nothing; the engine refreshes the
-    # affected layers' propensities afterwards.
+    # Elementary events. The engine selects the layer and substitution
+    # class(es); the state mutates populations + topology accordingly.
     # ====================================================================== #
-    def do_amidation(self, L: int) -> None:
-        rng = self.rng
-        # pick the amine substitution class, then a specific MPD
-        wa = [self.fa[0] * 2.0 * len(self.mpd_by_class[L][0]),
-              self.fa[1] * 1.0 * len(self.mpd_by_class[L][1])]
-        sa = weighted_choice(wa, rng)
-        i = self.mpd_by_class[L][sa].random(rng)
-        # pick the acyl substitution class, then a specific TMC
-        wc = [self.fc[0] * 3.0 * len(self.tmc_by_class[L][0]),
-              self.fc[1] * 2.0 * len(self.tmc_by_class[L][1]),
-              self.fc[2] * 1.0 * len(self.tmc_by_class[L][2])]
-        sc = weighted_choice(wc, rng)
-        j = self.tmc_by_class[L][sc].random(rng)
+    def bond(self, L: int, sa: int, sc: int) -> None:
+        """Form an amide bond between a class-``sa`` MPD and a class-``sc`` TMC in L."""
+        i = self.mpd_by_class[L][sa].random(self.rng)
+        j = self.tmc_by_class[L][sc].random(self.rng)
 
-        # advance MPD i (amide reaction => +1 reacted)
         self.mpd_by_class[L][sa].discard(i)
         self.n_reacted[i] += 1
         if self.n_reacted[i] < F_AMINE:
@@ -190,7 +139,6 @@ class SystemState:
             self.bonded[i] = True
             self.bonded_count[L] += 1
 
-        # advance TMC j
         self.tmc_by_class[L][sc].discard(j)
         self.n_reacted[j] += 1
         if self.n_reacted[j] < F_ACYL:
@@ -203,14 +151,9 @@ class SystemState:
         self.ds.union(i, j)
         self.n_amide += 1
 
-    def do_hydrolysis(self, L: int) -> None:
-        rng = self.rng
-        wc = [self.fch[0] * 3.0 * len(self.tmc_by_class[L][0]),
-              self.fch[1] * 2.0 * len(self.tmc_by_class[L][1]),
-              self.fch[2] * 1.0 * len(self.tmc_by_class[L][2])]
-        sc = weighted_choice(wc, rng)
-        j = self.tmc_by_class[L][sc].random(rng)
-
+    def hydrolyze(self, L: int, sc: int) -> None:
+        """Hydrolyse a free acyl group on a class-``sc`` TMC in layer L."""
+        j = self.tmc_by_class[L][sc].random(self.rng)
         self.tmc_by_class[L][sc].discard(j)
         self.n_reacted[j] += 1
         self.n_hyd[j] += 1
@@ -219,17 +162,17 @@ class SystemState:
         # hydrolysis forms no bond: an unbonded TMC stays mobile.
         self.n_hydrolyzed += 1
 
-    def do_diffuse_mpd(self, L: int, dest: int) -> None:
+    def diffuse_mpd(self, L: int, dest: int) -> None:
         # Mobile MPD are exactly the unbonded (class-0) MPD.
         i = self.mpd_by_class[L][0].pop_random(self.rng)
         self.mpd_by_class[dest][0].add(i)
         self.layer[i] = dest
 
-    def do_diffuse_tmc(self, L: int, dest: int) -> None:
+    def diffuse_tmc(self, L: int, dest: int) -> None:
         j = self.mobile_tmc[L].pop_random(self.rng)
         sc = int(self.n_reacted[j])
         # A fully-reacted-but-unbonded TMC (all three groups hydrolysed) is
-        # still a mobile small molecule, but it is no longer in any class set.
+        # still a mobile small molecule, but no longer in any class set.
         if sc < F_ACYL:
             self.tmc_by_class[L][sc].discard(j)
             self.tmc_by_class[dest][sc].add(j)
@@ -240,17 +183,13 @@ class SystemState:
     # Invariant checking (used by tests and optional runtime assertions)
     # ====================================================================== #
     def validate_invariants(self) -> None:
-        # amide bonds == reacted amines on MPD
         amide_on_mpd = int(self.n_reacted[self.mtype == MPD].sum())
         assert amide_on_mpd == self.n_amide, (amide_on_mpd, self.n_amide)
-        # reacted TMC groups == amides on TMC + hydrolyses
         reacted_tmc = int(self.n_reacted[self.mtype == TMC].sum())
         hyd_tmc = int(self.n_hyd[self.mtype == TMC].sum())
         assert reacted_tmc == self.n_amide + hyd_tmc, (reacted_tmc, self.n_amide, hyd_tmc)
         assert hyd_tmc == self.n_hydrolyzed
-        # cluster sizes sum to N
         assert int(self.ds.component_sizes().sum()) == self.N
-        # occupancy populations are consistent with monomer arrays
         for L in range(self.n_layers):
             for s in range(F_AMINE):
                 for i in self.mpd_by_class[L][s]:

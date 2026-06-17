@@ -19,8 +19,11 @@ intrinsically **spatial**:
   **network**, not linear chains; the competing **hydrolysis** of acyl chloride
   to carboxylic acid sets the film's residual charge.
 
-IPMC therefore adds space, diffusion, partitioning and explicit network
-topology on top of a Gillespie core.
+IPMC keeps mcPolymer's core idea -- the **chemistry is a declarative reaction
+scheme**, a list of reactions each with its own explicit rate coefficient -- and
+adds space, diffusion, partitioning and explicit network topology on top of the
+Gillespie core. Reactions are defined in `ipmc/scheme.py` and can be written as
+mcPolymer-style model files (`ipmc/modelfile.py`, `models/mpd_tmc.scheme`).
 
 ## 2. Geometry
 
@@ -49,16 +52,18 @@ coupling is via diffusion):
    modulated by a per-layer water fraction.
 3. **Diffusion** — a monomer hops to an adjacent layer.
 
-### Substitution effects
+### Substitution effects (unequal reactivity)
 
 The reactivity of a group depends on how many groups on the same monomer have
-already reacted (substitution class `s`). A reactivity-weighted free-group count
-is precomputed per layer:
+already reacted (substitution class `s`). Rather than a base `k` times a
+dimensionless factor, **each substitution state has its own rate coefficient** —
+the classic step-growth treatment. The scheme provides `k₁, k₂, k₃` for the 1st,
+2nd and 3rd acyl group of a TMC (and optionally amine-state-resolved
+coefficients), assembled into a table `K[sa, sc]` (sa ∈ {0,1}, sc ∈ {0,1,2}).
+The per-layer free-group counts are
 
-    amine_eff(L) = Σ_s  fa[s] · (2−s) · #MPD(L, class s)        s ∈ {0,1}
-    acyl_eff(L)  = Σ_s  fc[s] · (3−s) · #TMC(L, class s)        s ∈ {0,1,2}
-
-so that the amidation propensity factorizes (Section 5).
+    amine_groups(L)[sa] = (2−sa) · #MPD(L, class sa)
+    acyl_groups(L)[sc]  = (3−sc) · #TMC(L, class sc)
 
 ## 4. Diffusion, partitioning and self-limiting growth
 
@@ -74,19 +79,26 @@ modifiers apply:
   the partition coefficient `K = partition_mpd`; the reverse hop by 1. Detailed
   balance then gives an equilibrium organic fraction `K/(1+K)`. TMC cannot cross
   into the aqueous phase.
-* **Film resistance (self-limiting growth).** Hopping *into* a layer `L` is
-  scaled by `exp(−β · φ(L))`, where `φ(L)` is the bonded-monomer fraction of the
-  layer and `β = film_resistance_beta`. As the near-interface film densifies, it
-  becomes a diffusion barrier and growth stalls — the hallmark of IP.
+* **Crowding (self-limiting growth).** Hopping *into* a layer `L` is scaled by a
+  crowding term in `φ(L)`, the bonded-monomer fraction of the layer: `exp(−β·φ)`
+  (`crowding=exp`), `1−φ` (`crowding=free_volume`), or `1` (`crowding=none`).
+  This is a **conversion-dependent diffusion coefficient** — the
+  rate-coefficient analogue of mcPolymer's conversion-dependent `kt` for the gel
+  effect. As the near-interface film densifies it becomes a diffusion barrier and
+  growth stalls — the hallmark of IP. The default scheme uses `exp` with β=0.5.
 
 ## 5. The kMC algorithm (Gillespie direct method)
 
 Propensities live in a `(6, n_layers)` matrix; the six categories are amidation,
 hydrolysis, and MPD/TMC diffusion up/down:
 
-    a_AMID(L) = c_am · amine_eff(L) · acyl_eff(L),   c_am = k_am / (0.602214 · V)
-    a_HYD(L)  = k_hyd · water(L) · acyl_eff_hyd(L)
-    a_DIFF    = (D/dx²) · (#mobile) · throttle(dest) · partition
+    a_AMID(L) = c_vol · Σ_{sa,sc} K[sa,sc] · amine_groups(L)[sa] · acyl_groups(L)[sc]
+                with c_vol = 1 / (0.602214 · V)
+    a_HYD(L)  = water(L) · Σ_sc k_hyd[sc] · acyl_groups(L)[sc]
+    a_DIFF    = (D/dx²) · (#mobile) · crowding(dest) · partition
+
+All coefficients (`K`, `k_hyd`, `D`, `partition`, `crowding`) come from the
+reaction scheme; the engine contains no hard-coded rates.
 
 Each step:
 

@@ -12,11 +12,21 @@ We check the ensemble-mean stochastic trajectory matches this.
 
 import numpy as np
 
-from ipmc.config import (
-    Config, GeometryConfig, ChemistryConfig, TransportConfig, InitialConfig, RunConfig,
-)
+from ipmc.config import Config, GeometryConfig, InitialConfig, RunConfig
+from ipmc.scheme import Amidation, Hop, Hydrolysis, RateCoefficient, ReactionScheme
 from ipmc.engine import Simulation
 from ipmc.species import MOLECULES_PER_NM3_PER_MOLAR, F_AMINE, F_ACYL
+
+
+def _no_substitution_scheme(k_am):
+    """Equal reactivity for all states, no hydrolysis, no diffusion -> the
+    group-count kinetics are clean second order."""
+    return ReactionScheme(
+        amidation=[Amidation(acyl_state=s, k=RateCoefficient(value=k_am)) for s in (0, 1, 2)],
+        hydrolysis=[Hydrolysis(acyl_state=s, k=RateCoefficient(value=0.0)) for s in (0, 1, 2)],
+        hops=[Hop(species="MPD", k=RateCoefficient(value=0.0)),
+              Hop(species="TMC", k=RateCoefficient(value=0.0))],
+    )
 
 
 def _well_mixed_config(seed):
@@ -31,20 +41,10 @@ def _well_mixed_config(seed):
                           layer_thickness_nm=2.0, area_nm2=1000.0)
     conv = MOLECULES_PER_NM3_PER_MOLAR * geom.layer_volume_nm3
     c_mpd = 300 / conv
-    # put TMC in the (single) aqueous layer too by overriding after build; instead
-    # we load via concentrations: organic layer gets TMC, but diffusion is off so
-    # MPD (aqueous) and TMC (organic) can't meet. So we instead place BOTH in the
-    # aqueous layer by using a custom builder below.
-    chem = ChemistryConfig(
-        k_amidation=80.0,
-        k_hydrolysis=0.0,
-        amine_substitution_factors=[1.0, 1.0],
-        acyl_substitution_factors=[1.0, 1.0, 1.0],
-        hydrolysis_substitution_factors=[1.0, 1.0, 1.0],
-    )
-    trans = TransportConfig(d_mpd_nm2_s=0.0, d_tmc_nm2_s=0.0)
+    # We place BOTH MPD and TMC in the single aqueous layer via the helper
+    # below; diffusion is disabled so geometry is irrelevant.
     run = RunConfig(t_end_s=0.05, max_events=10_000, seed=seed, n_record=2)
-    return Config(geometry=geom, chemistry=chem, transport=trans,
+    return Config(geometry=geom, scheme=_no_substitution_scheme(80.0),
                   initial=InitialConfig(c_mpd_aqueous_M=c_mpd, c_tmc_organic_M=0.0),
                   run=run)
 
@@ -90,7 +90,8 @@ def test_second_order_kinetics_matches_analytic():
     for r in range(n_runs):
         sim = Simulation(_well_mixed_config(seed=r))
         _put_both_in_layer0(sim, n_tmc)
-        c_am = sim.c_amidation
+        # equal-reactivity scheme -> effective per-pair coefficient = c_vol * k
+        c_am = sim.c_vol * sim.K_am[0, 0]
         # step through, sampling free amine count at the check times
         ci = 0
         # record at t=0 handled implicitly (A0). Walk events.

@@ -1,0 +1,35 @@
+# MPD-TMC interfacial polycondensation -- reaction scheme (mcPolymer-style).
+#
+# Each reaction carries its OWN explicit rate coefficient. Amidation uses
+# unequal reactivity (k1 > k2 > k3) as successive acyl groups on a TMC react.
+# Edit the coefficients to your measured mPDA-TMC values. Run with:
+#
+#   ipmc run --model models/mpd_tmc.scheme -o runs/a --plot
+
+temperature  K=298.15
+
+species  MPD  108.14  amine=2     # m-phenylenediamine  (diamine, f=2)
+species  TMC  265.48  acyl=3      # trimesoyl chloride  (triacyl chloride, f=3)
+solvent  H2O
+
+# --- amidation: amine + acyl{s already reacted} -> amide bond + HCl ---------
+#     (L mol^-1 s^-1, per reactive-group pair)
+amine + acyl{0}  --k= 4000  --> amide      # reaction at the 1st acyl of a TMC
+amine + acyl{1}  --k= 2000  --> amide      # 2nd acyl (reduced reactivity)
+amine + acyl{2}  --k=  800  --> amide      # 3rd acyl (forms a full crosslink)
+
+# --- hydrolysis side reaction: acyl{s} + H2O -> COOH + HCl (s^-1) -----------
+acyl{0} + H2O  --k= 0.50  --> COOH
+acyl{1} + H2O  --k= 0.25  --> COOH
+acyl{2} + H2O  --k= 0.10  --> COOH
+
+# --- transport: diffusion between adjacent layers; D in nm^2/s --------------
+#     partition scales aqueous->organic crossing; partition=0 confines TMC.
+#     crowding throttles hops into a densifying layer -> self-limiting growth
+#     (the rate-coefficient analogue of mcPolymer's conversion-dependent kt).
+#     crowding modes: exp (exp(-beta*phi)), free_volume (1-phi), or none.
+hop MPD  D=140  partition=0.6  crowding=exp  beta=0.5
+hop TMC  D=15   partition=0.0  crowding=exp  beta=0.5
+
+# Example of an Arrhenius coefficient instead of a plain value:
+# amine + acyl{0} --k= A=4.31e9 Ea=35000 --> amide

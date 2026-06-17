@@ -4,13 +4,45 @@ A spatially-resolved **kinetic Monte Carlo** engine for interfacial
 polycondensation, built for systems like **MPD–TMC** (m-phenylenediamine /
 trimesoyl chloride), the chemistry of polyamide thin-film-composite membranes.
 
-Well-mixed kMC tools (e.g. `mcPolymer`) assume a single homogeneous reactor.
-Interfacial polymerization is the opposite regime — a two-phase
-**reaction–diffusion** problem with a sharp interface, monomer partitioning, a
-**self-limiting** nascent film, and **crosslinked network** formation. IPMC adds
-all of that on top of a Gillespie core, while keeping an explicit molecular graph
-so it can report topology (molecular-weight distribution, gelation, crosslink
-density), not just concentrations.
+Like `mcPolymer`, the chemistry is **declared as a reaction scheme with explicit
+rate coefficients** — not hard-coded. Unlike `mcPolymer` (a single homogeneous
+reactor), IPMC resolves space: the layers are **coupled control volumes** and
+diffusion is a hop reaction between them, so it captures the two-phase
+**reaction–diffusion** regime of interfacial polymerization — a sharp interface,
+monomer partitioning, a **self-limiting** nascent film, and **crosslinked
+network** formation. An explicit molecular graph reports topology (MWD,
+gelation, crosslink density), which chain-length-indexed engines cannot do for
+networks.
+
+### Reaction scheme (mcPolymer-style)
+
+Write the chemistry as reactions, each with its own rate coefficient. Successive
+acyl groups on a TMC react with distinct coefficients (unequal reactivity
+`k1 > k2 > k3`):
+
+```
+temperature  K=298.15
+species  MPD  108.14  amine=2
+species  TMC  265.48  acyl=3
+solvent  H2O
+
+amine + acyl{0}  --k= 4000  --> amide      # 1st acyl
+amine + acyl{1}  --k= 2000  --> amide      # 2nd
+amine + acyl{2}  --k=  800  --> amide      # 3rd (full crosslink)
+
+acyl{0} + H2O    --k= 0.50  --> COOH       # hydrolysis side reaction
+acyl{1} + H2O    --k= 0.25  --> COOH
+acyl{2} + H2O    --k= 0.10  --> COOH
+
+hop MPD  D=140  partition=0.6  crowding=free_volume   # diffusion; D in nm^2/s
+hop TMC  D=15   partition=0.0  crowding=free_volume
+```
+
+Rate coefficients accept a plain value or an Arrhenius pair
+(`--k= A=4.31e9 Ea=35000`). Self-limiting growth is the `crowding` term on the
+hops (a free-volume / occupancy-dependent diffusion coefficient — the
+rate-coefficient analogue of mcPolymer's conversion-dependent `kt`). See
+`models/mpd_tmc.scheme`.
 
 ## What it models
 
@@ -39,23 +71,28 @@ Requires Python ≥ 3.10, NumPy and PyYAML.
 # built-in MPD-TMC example, with figures
 ipmc demo --plot --progress
 
-# from a config file
+# run with an mcPolymer-style reaction scheme
+ipmc run --model models/mpd_tmc.scheme -o runs/a --plot
+
+# or from a YAML config
 ipmc init my_config.yaml
 ipmc run my_config.yaml -o runs/a --plot
+
+# write an editable default scheme
+ipmc init my_model.scheme --scheme
 ```
 
 Or from Python:
 
 ```python
-from ipmc import Config, run_simulation
+from ipmc import Config, run_simulation, parse_model_file
 
-cfg = Config()                       # default MPD-TMC chemistry
-cfg.chemistry.k_amidation = 60.0
-cfg.transport.partition_mpd = 0.6
-cfg.run.t_end_s = 0.4
+cfg = Config()                          # default MPD-TMC scheme
+cfg.scheme = parse_model_file("models/mpd_tmc.scheme")   # or load a scheme
+cfg.scheme.amidation[0].k.value = 6000  # tweak an explicit rate coefficient
 
 result = run_simulation(cfg)
-print(result.final())                # conversion, thickness, crosslink density, Mn/Mw...
+print(result.final())                   # conversion, thickness, crosslink density, Mn/Mw...
 result.save_npz("result.npz")
 ```
 
@@ -74,18 +111,21 @@ See `examples/quickstart.py` and `examples/mpd_tmc.yaml`.
 
 ```
 ipmc/
-  config.py       parameters (geometry, chemistry, transport, initial, run)
+  scheme.py       reaction scheme: species + reactions + rate coefficients
+  modelfile.py    parser/writer for mcPolymer-style .scheme text files
+  config.py       parameters (geometry, scheme, initial, run, environment)
   species.py      MPD/TMC definitions and constants
   indexedset.py   O(1) sample/insert/remove population structure
   unionfind.py    molecular connectivity / cluster sizes
-  state.py        system state + elementary kMC events
-  engine.py       Gillespie driver (propensity matrix + sampling loop)
+  state.py        system state + elementary kMC events (populations/topology)
+  engine.py       Gillespie driver: propensities from the scheme's coefficients
   observables.py  conversion, thickness, crosslinking, MWD, profiles
   recorder.py     trajectory recording + Result container
   viz.py          matplotlib plots (optional)
   cli.py          `ipmc` command-line interface
-examples/         example config + quickstart script
-tests/            pytest suite (kinetics, partitioning, conservation, MWD)
+models/           mcPolymer-style reaction scheme files
+examples/         quickstart script
+tests/            pytest suite (kinetics, partitioning, conservation, MWD, scheme)
 docs/theory.md    model, algorithm, assumptions, limitations
 ```
 

@@ -15,20 +15,34 @@ distribution, crosslink density, gelation).
 from .config import (
     Config,
     GeometryConfig,
-    ChemistryConfig,
-    TransportConfig,
     InitialConfig,
     RunConfig,
+    default_scheme,
 )
+from .scheme import (
+    ReactionScheme,
+    RateCoefficient,
+    Amidation,
+    Hydrolysis,
+    Hop,
+)
+from .modelfile import parse_model, parse_model_file, to_model_text
 from .engine import Simulation, run_simulation
 
 __all__ = [
     "Config",
     "GeometryConfig",
-    "ChemistryConfig",
-    "TransportConfig",
     "InitialConfig",
     "RunConfig",
+    "default_scheme",
+    "ReactionScheme",
+    "RateCoefficient",
+    "Amidation",
+    "Hydrolysis",
+    "Hop",
+    "parse_model",
+    "parse_model_file",
+    "to_model_text",
     "Simulation",
     "run_simulation",
 ]
