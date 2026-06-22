@@ -18,6 +18,7 @@ from .config import (
     InitialConfig,
     RunConfig,
     default_scheme,
+    reduced_scheme,
 )
 from .scheme import (
     ReactionScheme,
@@ -35,6 +36,7 @@ __all__ = [
     "InitialConfig",
     "RunConfig",
     "default_scheme",
+    "reduced_scheme",
     "ReactionScheme",
     "RateCoefficient",
     "Amidation",

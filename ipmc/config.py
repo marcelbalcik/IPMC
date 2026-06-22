@@ -98,6 +98,49 @@ def default_scheme() -> ReactionScheme:
     )
 
 
+def reduced_scheme(
+    k_amidation: float = 4000.0,
+    substitution: float = 0.5,
+    k_hydrolysis: float = 0.5,
+    *,
+    d_mpd: float = 140.0,
+    d_tmc: float = 15.0,
+    partition_mpd: float = 0.6,
+    beta: float = 0.5,
+    crowding: str = "exp",
+    temperature_K: float = 298.15,
+) -> ReactionScheme:
+    """Build a full scheme from a minimal, *identifiable* parameter set.
+
+    The six substitution-resolved coefficients collapse to two base rates and a
+    single negative-substitution factor ``rho = substitution`` (the standard
+    step-growth reduction)::
+
+        amidation  k_s  = k_amidation  * rho**s     (s = 0, 1, 2)
+        hydrolysis kh_s = k_hydrolysis * rho**s
+
+    So the chemistry is just ``(k_amidation, substitution, k_hydrolysis)``, and
+    the transport (``d_mpd, d_tmc, partition_mpd, beta``) is normally *fixed*
+    from literature. For fitting XPS(t) the realistically identifiable knobs are
+    ``substitution`` (crosslink degree) and ``k_hydrolysis`` (amide:COOH);
+    ``k_amidation`` is the timescale and ``beta`` needs thickness data.
+    """
+    rho = substitution
+    return ReactionScheme(
+        temperature_K=temperature_K,
+        amidation=[Amidation(acyl_state=s, k=RateCoefficient(value=k_amidation * rho ** s))
+                   for s in (0, 1, 2)],
+        hydrolysis=[Hydrolysis(acyl_state=s, k=RateCoefficient(value=k_hydrolysis * rho ** s))
+                    for s in (0, 1, 2)],
+        hops=[
+            Hop(species="MPD", k=RateCoefficient(value=d_mpd),
+                partition=partition_mpd, crowding=crowding, crowding_beta=beta),
+            Hop(species="TMC", k=RateCoefficient(value=d_tmc),
+                partition=0.0, crowding=crowding, crowding_beta=beta),
+        ],
+    )
+
+
 @dataclass
 class Config:
     geometry: GeometryConfig = field(default_factory=GeometryConfig)
